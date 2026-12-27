@@ -1,0 +1,124 @@
+name: Publish offline maps
+
+# Puts the offline map package on a release (maps-YYYY.MM.DD), checks that it downloads, resumes and
+# matches its checksums, and only then points the app at it: the app reads manifest.json on the
+# "maps" branch, which lists the address of each file.
+#
+#   - The app repository's monthly map build pushes the new package to the "maps-upload" branch
+#     (main plus a package/ folder): release, checks, then the switch.
+#   - A change to this file on main runs the release and the checks on the current package, without
+#     changing what the app reads.
+#   - By hand (Run workflow): "test" as above, "releases" to switch the app to the release files,
+#     "branch" to go back to the copies on the maps branch.
+
+on:
+  push:
+    branches: [main, maps-upload]
+    paths: [.github/workflows/publish-maps.yml, "package/**"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do with the current package
+        type: choice
+        options: [test, releases, branch]
+        default: test
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-maps
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/maps
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Choose the mode and get the package
+        id: package
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$GITHUB_REF_NAME" = maps-upload ]; then
+            mode=releases
+          else
+            mode="${MODE:-test}"
+            rm -rf package && mkdir package
+            git fetch -q --depth 1 origin maps
+            git archive FETCH_HEAD | tar -x -C package
+          fi
+          version=$(jq -er '.packages[0].version' package/manifest.json)
+          [[ "$version" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]
+          # The files must be exactly the ones the manifest describes.
+          jq -er '.packages[0].files[] | "\(.sha256)  package/\(.url | split("/") | last)"' package/manifest.json \
+            | sha256sum -c -
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "base=https://github.com/$GITHUB_REPOSITORY/releases/download/maps-$version" >> "$GITHUB_OUTPUT"
+
+      - name: Put the files on the release
+        if: steps.package.outputs.mode != 'branch'
+        env:
+          TAG: maps-${{ steps.package.outputs.version }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          notes="Offline map package for Madeira and Porto Santo, downloaded by the Vereda app. Map data © OpenStreetMap contributors (ODbL), tiles built with Planetiler (OpenMapTiles schema). Terrain © DROTe, Região Autónoma da Madeira."
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --target main --title "Offline maps $VERSION" --notes "$notes"
+          gh release upload "$TAG" package/*.pmtiles --clobber
+
+      - name: Check download, resume and checksums like the app does
+        if: steps.package.outputs.mode != 'branch'
+        env:
+          BASE: ${{ steps.package.outputs.base }}
+        run: |
+          # Without a token, as on a phone. A phone resumes with a Range request and needs a 206.
+          echo "| File | Full download | Resumed from half | Seconds |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p check
+          jq -r '.packages[0].files[] | "\(.url | split("/") | last) \(.bytes) \(.sha256)"' package/manifest.json > check/files.txt
+          while read -r name bytes sha; do
+            url="$BASE/$name"
+            seconds=$(curl -fsSL --retry 5 --retry-all-errors -o "check/$name" -w '%{time_total}' "$url")
+            echo "$sha  check/$name" | sha256sum -c -
+            half=$((bytes / 2))
+            head -c "$half" "check/$name" > check/part
+            code=$(curl -fsSL -H "Range: bytes=$half-" -o check/rest -w '%{http_code}' "$url")
+            [ "$code" = 206 ] || { echo "::error::$name: resume answered $code, not 206"; exit 1; }
+            cat check/rest >> check/part
+            echo "$sha  check/part" | sha256sum -c -
+            echo "| $name | checksum OK | 206, checksum OK | $seconds |" >> "$GITHUB_STEP_SUMMARY"
+          done < check/files.txt
+
+      - name: Point the app at the files
+        if: steps.package.outputs.mode != 'test'
+        env:
+          MODE: ${{ steps.package.outputs.mode }}
+          VERSION: ${{ steps.package.outputs.version }}
+          BASE: ${{ steps.package.outputs.base }}
+        run: |
+          [ "$MODE" = branch ] && BASE="$RAW"
+          jq --arg base "$BASE" '.packages[0].files[] |= (.url = $base + "/" + (.url | split("/") | last))' \
+            package/manifest.json > manifest.new
+          mv manifest.new package/manifest.json
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          # One commit, replaced each time, so the branch never grows. It keeps the files too: the
+          # way back ("branch") and the downloads already under way need them.
+          cd package
+          git init -q -b maps
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Offline maps $VERSION"
+          git push -q -f "$remote" maps
+          if [ "$GITHUB_REF_NAME" = maps-upload ]; then git push -q "$remote" --delete maps-upload; fi
+          echo "The app now reads: $BASE" >> "$GITHUB_STEP_SUMMARY"
