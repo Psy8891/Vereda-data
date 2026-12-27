@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "id": "madeira",
+      "name": "Madeira and Porto Santo",
+      "version": "2026.12.27",
+      "minApp": 1,
+      "files": [
+        {
+          "role": "base",
+          "url": "https://github.com/Psy8891/Vereda-data/releases/download/maps-2026.12.27/madeira-base.pmtiles",
+          "bytes": 9219365,
+          "sha256": "335e30d19d43b8da51bea07830584eba45119b9cf246eeb70fbb7def133b2204"
+        },
+        {
+          "role": "contours",
+          "url": "https://github.com/Psy8891/Vereda-data/releases/download/maps-2026.12.27/madeira-contours.pmtiles",
+          "bytes": 6123138,
+          "sha256": "5dd78a54059a93368b96c5cf75aacef9857b5263fdd5d187c00ae5c1525774da"
+        },
+        {
+          "role": "dem",
+          "url": "https://github.com/Psy8891/Vereda-data/releases/download/maps-2026.12.27/madeira-dem.pmtiles",
+          "bytes": 21920737,
+          "sha256": "0f999925798a1a50a32012f4f6f6dba86c05d755e3c0acb6ba41aae092369bfe"
+        }
+      ]
+    }
+  ]
+}
